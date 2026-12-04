@@ -1,4 +1,4 @@
-import { datesInMonth, isSunday, lastYearMonth } from "./dates.ts";
+import { datesInMonth, isSunday, lastYearMonth } from "@/lib/ledger/dates";
 import type {
   CentrePayout,
   CollectionDay,
@@ -9,8 +9,8 @@ import type {
   LeaveMark,
   PerfOverride,
   SalaryPaid,
-} from "./types.ts";
-import { isPersonalPayout, isSelfExpense } from "./types.ts";
+} from "@/lib/ledger/types";
+import { isPersonalPayout, isSelfExpense } from "@/lib/ledger/types";
 
 export function monthDays(days: CollectionDay[], month: string): CollectionDay[] {
   return days.filter((day) => day.date.startsWith(month));
@@ -35,8 +35,7 @@ function collectionRows(days: CollectionDay[], month: string): CollectionDay[] {
 
 function rankDay(day: CollectionDay): number {
   if (/entered on the counter/i.test(day.note)) return 2;
-  // Existing imported records are retained as historical daily data; no import UI/action exists in v2.
-  if (/^Imported from aewskerala/i.test(day.note)) return 1;
+  if (/imported from aewskerala/i.test(day.note)) return 1;
   return 0;
 }
 

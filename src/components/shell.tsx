@@ -7,6 +7,7 @@ import {
   CalendarDays,
   ClipboardList,
   IndianRupee,
+  LayoutDashboard,
   PenLine,
   Smartphone,
   NotebookPen,
@@ -50,6 +51,7 @@ const NAV = [
   { to: "/staff", label: "Staff", icon: Users, group: "People", mobile: false },
   { to: "/leave", label: "Leave", icon: CalendarDays, group: "People", mobile: false },
   { to: "/centre", label: "Centre", icon: BarChart3, group: "Review", mobile: false },
+  { to: "/manage", label: "Owner", icon: LayoutDashboard, group: "Review", mobile: false },
   { to: "/reports", label: "Reports", icon: ClipboardList, group: "Review", mobile: false },
   { to: "/note", label: "Message", icon: NotebookPen, group: "Review", mobile: false },
   { to: "/bill", label: "Bill generation", icon: FileText, group: "Today", mobile: false },
@@ -71,6 +73,7 @@ const MORE_LABEL: Record<(typeof NAV)[number]["to"], string> = {
   "/salary": "Salary",
   "/expenses": "Expenses",
   "/centre": "Centre performance",
+  "/manage": "Owner dashboard",
   "/reports": "Reports",
   "/staff": "Staff report",
   "/leave": "Leave register",
@@ -160,7 +163,7 @@ export function Shell({ children }: { children: ReactNode }) {
     if (role !== "admin" && role !== "closer") return;
     if (pathname === "/closing") return;
     return pullSharedCloses();
-  }, 20000, [role, pathname]);
+  }, 60000, [role, pathname]);
 
   useEffect(() => {
     const clear = () => setUnreadMessages(0);
@@ -173,7 +176,7 @@ export function Shell({ children }: { children: ReactNode }) {
     return listNotices()
       .then((book) => setUnreadMessages(book.unread))
       .catch(() => undefined);
-  }, 15000, [role, pathname]);
+  }, 45000, [role, pathname]);
 
   if (pathname === "/login") return <>{children}</>;
 
@@ -226,7 +229,7 @@ export function Shell({ children }: { children: ReactNode }) {
         >
           <img src="/akshaya-logo.png" alt="" width="64" height="51" className="mx-auto h-auto w-16" />
           <p className="mt-2 font-display text-2xl leading-none text-accent">Akshaya</p>
-          <p className="mt-1 text-sm text-muted">Thrikkadeeri · Management 2.0</p>
+          <p className="mt-1 text-sm text-muted">Thrikkadeeri</p>
           {role === "employee" && user?.displayName ? <p className="mt-2 text-sm font-medium text-accent">{user.displayName}</p> : null}
         </Link>
         <nav className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3">
@@ -289,7 +292,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <img src="/akshaya-logo.png" alt="" width="36" height="29" className="h-9 w-auto shrink-0" />
             <div className="min-w-0">
               <p className="truncate font-display text-lg leading-none text-accent">Akshaya</p>
-              <p className="text-sm text-muted">Thrikkadeeri · 2.0</p>
+              <p className="text-sm text-muted">Thrikkadeeri</p>
             </div>
           </Link>
           {role === "admin" ? (

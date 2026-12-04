@@ -1,5 +1,5 @@
 {
-  "name": "akshaya-centre-management-2",
+  "name": "app-builder-workspace",
   "private": true,
   "sideEffects": false,
   "type": "module",
@@ -16,11 +16,9 @@
     "preview:stop": "node scripts/preview.mjs stop",
     "typecheck": "tsc --noEmit",
     "check:auth": "node scripts/check-auth-invariant.mjs",
-    "test": "npm run test:ledger",
+    "test": "status=0; node --test 'scripts/**/*.test.mjs' || status=$?; node --experimental-strip-types --test src/lib/app-data/app-data.test.ts src/lib/app-data/readiness-schedule.test.ts src/lib/auth/gate-identity.test.ts src/lib/auth/sign-in-gate.test.ts src/lib/auth/login-guard.test.ts || status=$?; npx tsx --test src/lib/ledger/finance.test.ts src/lib/ledger/restore-limit.test.ts || status=$?; exit $status",
     "lint": "eslint .",
-    "format": "prettier --write .",
-    "test:ledger": "node --experimental-strip-types --test src/lib/ledger/calc.test.ts src/lib/ledger/cash.test.ts",
-    "test:workspace": "node --test 'scripts/**/*.test.mjs'"
+    "format": "prettier --write ."
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.4",
@@ -96,6 +94,5 @@
     "playwright": "^1.62.0",
     "prettier": "^3.4.0",
     "typescript-eslint": "^8.56.1"
-  },
-  "version": "2.0.0"
+  }
 }

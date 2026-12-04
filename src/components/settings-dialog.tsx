@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
-import { createEmployeeAccount, changeAdminUsername, listAccounts, removeEmployeeAccount, resetEmployeePassword, revealStaffPassword, type CentreRole } from "@/lib/centre.functions";
+import { createEmployeeAccount, changeAdminUsername, listAccounts, removeEmployeeAccount, resetEmployeePassword, revealStaffPassword, staffLoginGaps, type CentreRole } from "@/lib/centre.functions";
+import { useLedger } from "@/lib/ledger/store";
+import type { Employee } from "@/lib/ledger/types";
 import { authClient, storeSessionToken } from "@/lib/auth/client";
 import { ResultDialog, type Result } from "@/components/result-dialog";
-import { useLedger } from "@/lib/ledger/store";
 
 export function SettingsDialog({
   open,
@@ -13,7 +14,6 @@ export function SettingsDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const book = useLedger();
   const [result, setResult] = useState<Result | null>(null);
   const setNotice = (message: string) => {
     if (!message) {
@@ -24,6 +24,10 @@ export function SettingsDialog({
     setResult({ ok, message });
   };
   const [accounts, setAccounts] = useState<{ userId: string; role: CentreRole; name: string; username: string }[]>([]);
+  const employees = useLedger((state) => state.employees);
+  const saveEmployee = useLedger((state) => state.saveEmployee);
+  const [linkFor, setLinkFor] = useState("");
+  const [linkUser, setLinkUser] = useState("");
   const [staffName, setStaffName] = useState("");
   const [staffUsername, setStaffUsername] = useState("");
   const [staffPassword, setStaffPassword] = useState("");
@@ -33,6 +37,7 @@ export function SettingsDialog({
   const [adminUsername, setAdminUsername] = useState("");
   const [savingName, setSavingName] = useState(false);
   const [resetFor, setResetFor] = useState("");
+  const [removeFor, setRemoveFor] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [nextPassword, setNextPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -83,7 +88,31 @@ export function SettingsDialog({
                 </span>
               </span>
               {account.role !== "admin" ? (
-                resetFor === account.userId ? (
+                removeFor === account.userId ? (
+                  <span className="flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => {
+                        void removeEmployeeAccount({ data: account.userId })
+                          .then(() => {
+                            for (const employee of employees) {
+                              if (employee.userId === account.userId) saveEmployee({ ...employee, userId: undefined });
+                            }
+                            setRemoveFor("");
+                            refreshAccounts();
+                            setNotice(`${account.name} sign-in removed. The staff record and salary stay.`);
+                          })
+                          .catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Could not remove that account."));
+                      }}
+                    >
+                      Remove sign-in
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => setRemoveFor("")}>
+                      Keep
+                    </Button>
+                  </span>
+                ) : resetFor === account.userId ? (
                   <span className="flex gap-2">
                     <Button
                       size="sm"
@@ -109,15 +138,7 @@ export function SettingsDialog({
                     <Button size="sm" variant="ghost" onClick={() => setResetFor(account.userId)}>
                       Set to Akshaya@1
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        void removeEmployeeAccount({ data: account.userId })
-                          .then(() => refreshAccounts())
-                          .catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Could not remove that account."));
-                      }}
-                    >
+                    <Button size="sm" variant="ghost" onClick={() => { setResetFor(""); setRemoveFor(account.userId); }}>
                       Remove
                     </Button>
                   </span>
@@ -127,6 +148,8 @@ export function SettingsDialog({
           ))}
         </ul>
       </div>
+
+      <StaffLinks accounts={accounts} employees={employees} saveEmployee={saveEmployee} linkFor={linkFor} setLinkFor={setLinkFor} linkUser={linkUser} setLinkUser={setLinkUser} onLinked={(message) => setNotice(message)} />
 
       <form
         className="mt-4 grid gap-2 rounded-lg border border-line p-3"
@@ -336,18 +359,74 @@ export function SettingsDialog({
           {changing ? "Changing…" : "Change password"}
         </Button>
       </form>
-
-      <div className="mt-4 rounded-lg border border-line p-3">
-        <p className="text-sm font-medium">Book</p>
-        <p className="mt-1 text-xs text-muted">Unpaid leave {book.deductLwp ? "reduces" : "does not reduce"} basic pay.</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          <Button size="sm" variant="secondary" onClick={() => book.setDeductLwp(!book.deductLwp)}>
-            {book.deductLwp ? "Stop deducting unpaid leave" : "Deduct unpaid leave"}
-          </Button>
-        </div>
-      </div>
       <ResultDialog result={result} onClose={() => setResult(null)} />
     </Modal>
+  );
+}
+
+function StaffLinks({
+  accounts,
+  employees,
+  saveEmployee,
+  linkFor,
+  setLinkFor,
+  linkUser,
+  setLinkUser,
+  onLinked,
+}: {
+  accounts: { userId: string; role: CentreRole; name: string; username: string }[];
+  employees: Employee[];
+  saveEmployee: (employee: Employee) => void;
+  linkFor: string;
+  setLinkFor: (id: string) => void;
+  linkUser: string;
+  setLinkUser: (id: string) => void;
+  onLinked: (message: string) => void;
+}) {
+  const gaps = staffLoginGaps(employees, accounts);
+  const freeLogins = gaps.counterWithoutStaff;
+  return (
+    <div className="mt-4 rounded-lg border border-line p-3">
+      <p className="text-sm font-medium">Staff and sign-in</p>
+      <p className="mt-1 text-xs text-muted">Nothing is linked by name. Pick the staff and the sign-in. Admin and closing accounts do not need a staff record.</p>
+      {gaps.ambiguousNames.length > 0 ? <p className="mt-2 text-xs text-warn">Same name on more than one staff record: {gaps.ambiguousNames.join(", ")}. Pick by the record, not the name.</p> : null}
+      {gaps.adminCloser.length > 0 ? <p className="mt-2 text-xs text-muted">No staff record needed: {gaps.adminCloser.map((account) => `${account.name} (${account.role})`).join(", ")}.</p> : null}
+      {gaps.staffWithoutLogin.length === 0 && freeLogins.length === 0 ? <p className="mt-2 text-sm text-muted">Every counter sign-in is linked.</p> : null}
+      <ul className="mt-3 divide-y divide-line">
+        {gaps.staffWithoutLogin.map((employee) => (
+          <li key={employee.id} className="py-2 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <span>{employee.name}{employee.active ? "" : " · inactive"} · no sign-in</span>
+              <Button size="sm" variant="secondary" onClick={() => { setLinkFor(employee.id); setLinkUser(""); }}>Link</Button>
+            </div>
+            {linkFor === employee.id ? (
+              <div className="mt-2 flex gap-2">
+                <select className="h-11 flex-1 rounded-sm border border-line bg-bg px-3 text-sm" value={linkUser} onChange={(event) => setLinkUser(event.target.value)}>
+                  <option value="">Choose the sign-in</option>
+                  {freeLogins.map((account) => <option key={account.userId} value={account.userId}>{account.name} · {account.username}</option>)}
+                </select>
+                <Button
+                  size="sm"
+                  disabled={!linkUser}
+                  onClick={() => {
+                    const current = employees.find((item) => item.id === employee.id);
+                    if (!current || !linkUser) return;
+                    saveEmployee({ ...current, userId: linkUser });
+                    setLinkFor("");
+                    onLinked(`${current.name} is linked. Salary and leave stay on this staff record.`);
+                  }}
+                >
+                  Save link
+                </Button>
+              </div>
+            ) : null}
+          </li>
+        ))}
+        {freeLogins.map((account) => (
+          <li key={account.userId} className="py-2 text-sm text-muted">{account.name} · {account.username} · sign-in with no staff record</li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

@@ -4,7 +4,7 @@ import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { Shell } from "@/components/shell";
 import appCss from "../styles.css?url";
 
-const APP_NAME = "Akshaya Centre Management 2.0";
+const APP_NAME = "Akshaya Thrikkadeeri";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -15,7 +15,7 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "Daily counter, collections, cash closing, credit, expenses, staff salary, leave and reports for Akshaya Centre Thrikkadeeri.",
+          "Month collections, staff salary, expenses, leave, and centre performance for Akshaya Centre Thrikkadeeri.",
       },
       { name: "theme-color", content: "#1a4f9c" },
     ],

@@ -25,6 +25,13 @@ type LedgerState = LedgerData & {
   setEmployeeActive: (id: string, active: boolean) => void;
   setDayAmount: (date: string, amount: number | null) => void;
   setMonthCollection: (month: string, amount: number | null) => void;
+  importDay: (
+    date: string,
+    amount: number,
+    splits: Record<string, number>,
+    note: string,
+    dropSheetLump: boolean,
+  ) => void;
   removeDay: (date: string) => void;
   setDayNote: (date: string, note: string) => void;
   setDaySplit: (date: string, employeeId: string, amount: number | null) => void;
@@ -50,8 +57,7 @@ function sortDays(days: CollectionDay[]): CollectionDay[] {
   return [...days].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
-function isRecordedDaily(day: CollectionDay): boolean {
-  // Legacy imported rows remain readable for historical attendance; new entries are counter-only.
+function isDailyImport(day: CollectionDay): boolean {
   return day.amount > 0 && /^(Imported from aewskerala|Entered on the counter)/i.test(day.note);
 }
 
@@ -59,7 +65,7 @@ function syncLeaves(state: Pick<LedgerData, "days" | "employees" | "holidays" | 
   const closed = new Set(state.holidays);
   const today = todayKey();
   const working = state.days.filter(
-    (day) => isRecordedDaily(day) && day.date < today && !isSunday(day.date) && !closed.has(day.date),
+    (day) => isDailyImport(day) && day.date < today && !isSunday(day.date) && !closed.has(day.date),
   );
   const dates = new Set(working.map((day) => day.date));
   const kept = state.leaves.filter((mark) => {
@@ -75,8 +81,11 @@ function syncLeaves(state: Pick<LedgerData, "days" | "employees" | "holidays" | 
         if (previous && previous.code !== "LWP") marks.push(previous);
         continue;
       }
-      const code: LeaveCode = previous && previous.code !== "LWP" && previous.code !== "HD" ? previous.code : "LWP";
-      marks.push({ employeeId: employee.id, date: day.date, code });
+      if (previous && previous.code !== "LWP") {
+        marks.push(previous);
+        continue;
+      }
+      marks.push({ employeeId: employee.id, date: day.date, code: "LWP" });
     }
   }
   return marks;
@@ -154,6 +163,25 @@ export const useLedger = create<LedgerState>()(
           const dates = datesInMonth(month);
           const date = dates[dates.length - 1] ?? `${month}-01`;
           return { days: sortDays([...rest, { date, amount: nextAmount, note, splits }]) };
+        }),
+      importDay: (date, amount, splits, note, dropSheetLump) =>
+        set((state) => {
+          const month = date.slice(0, 7);
+          const kept = dropSheetLump
+            ? state.days.filter((day) => {
+                if (!day.date.startsWith(month) || day.date === date) return true;
+                return !/centre sheet|month total from/i.test(day.note);
+              })
+            : state.days;
+          const ids = new Set(Object.keys(splits));
+          const days = upsertDay(kept, date, () => ({ date, amount, note, splits }));
+          return {
+            days,
+            perfOverrides: state.perfOverrides.filter(
+              (item) => item.month !== month || !ids.has(item.employeeId),
+            ),
+            leaves: syncLeaves({ ...state, days }),
+          };
         }),
       removeDay: (date) =>
         set((state) => {
@@ -319,6 +347,7 @@ export const useLedger = create<LedgerState>()(
               .filter((item) => item.amount > 0),
             countedBy: (close.countedBy ?? "").trim().slice(0, 80),
             accepted: Boolean(close.accepted),
+            draft: Boolean(close.draft) && !close.accepted,
             advanceHeld: rupee(close.advanceHeld ?? 0),
             advanceServed: rupee(close.advanceServed ?? 0),
             ...(typeof close.advanceIn === "number" ? { advanceIn: rupee(close.advanceIn) } : {}),
@@ -360,7 +389,7 @@ export const useLedger = create<LedgerState>()(
         }),
     }),
     {
-      name: "akshaya-thrikkadeeri-book-v2",
+      name: "akshaya-thrikkadeeri-book",
       version: 9,
       skipHydration: true,
       migrate: (persisted, version) => {
@@ -399,7 +428,6 @@ export const useLedger = create<LedgerState>()(
         perfOverrides: state.perfOverrides,
         lyOverrides: state.lyOverrides,
         cashCloses: state.cashCloses,
-        payouts: state.payouts ?? [],
         salaryPaid: state.salaryPaid ?? [],
       }),
     },

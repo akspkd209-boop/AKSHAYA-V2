@@ -1,19 +1,19 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { PageHeader } from "@/components/page-header";
 import { ChartFrame } from "@/components/chart-frame";
-import { chartColors } from "@/lib/chart-colors";
 import { cn } from "@/lib/cn";
 import { inr, signedInr } from "@/lib/format";
 import { diaryDesk, advanceDesk, customerCreditDesk, type OpenCredit } from "@/lib/centre.functions";
-import { accountLines, dailyCollection, checkClose, countStarted, unpaidCreditReport } from "@/lib/ledger/cash";
+import { accountLines, aewsCollection, checkClose, countStarted, unpaidCreditReport } from "@/lib/ledger/cash";
 import { centreSnapshot, dayOn, DESK_LABEL, deskOf, monthCollection, staffMonthRows } from "@/lib/ledger/calc";
 import { addDays, formatDay, formatFull, formatMonthShort, fyMonths, fyStartYear, isSunday } from "@/lib/ledger/dates";
 import { useLedger } from "@/lib/ledger/store";
 import type { CashClose, CollectionDay, Employee, LeaveMark } from "@/lib/ledger/types";
 import { useMounted } from "@/lib/use-mounted";
 import { useTodayKey } from "@/lib/use-today";
+
+const DeskChart = lazy(() => import("@/components/desk-chart").then((mod) => ({ default: mod.DeskChart })));
 
 export const Route = createFileRoute("/")({ component: DeskPage });
 
@@ -25,6 +25,7 @@ function DeskPage() {
   const [advanceHeld, setAdvanceHeld] = useState(0);
   const [warnDays, setWarnDays] = useState(7);
   const [liveOpen, setLiveOpen] = useState<OpenCredit[] | null>(null);
+  const [unallocated, setUnallocated] = useState<{ name: string; amount: number; date: string; reason: string }[]>([]);
   const mounted = useMounted();
   const snap = centreSnapshot(
     book.employees,
@@ -68,7 +69,7 @@ function DeskPage() {
   );
   const shortOpen = lines.filter((line) => line.unfixed < 0).reduce((sum, line) => sum + line.unfixed, 0);
   const excessOpen = lines.filter((line) => line.unfixed > 0).reduce((sum, line) => sum + line.unfixed, 0);
-  const todayCollection = today ? dailyCollection(book.days, today) : null;
+  const imported = today ? aewsCollection(book.days, today) : null;
   const close = today ? book.cashCloses.find((row) => row.date === today) : undefined;
   const check = close ? checkClose(close, book.cashCloses, book.days, book.holidays, book.payouts ?? []) : null;
   const closeWord = closeWordOf(check);
@@ -81,6 +82,13 @@ function DeskPage() {
   const oldTotal = oldCredit.reduce((sum, line) => sum + line.balance, 0);
   const attention = diaryOpen > 0 ? [...review, { text: `Diary · ${diaryOpen} open`, tone: "warn" as const, to: "/diary" as const }] : review;
   if (advanceHeld > 0) attention.push({ text: `Advance still to serve ${inr(advanceHeld)}`, tone: "warn", to: "/credit" });
+  for (const item of unallocated) {
+    attention.push({
+      text: `${item.name} · ${inr(item.amount)} on ${formatDay(item.date)} not placed. ${item.reason}`,
+      tone: "warn",
+      to: "/credit",
+    });
+  }
 
   useEffect(() => {
     if (!today) return;
@@ -91,7 +99,10 @@ function DeskPage() {
       .then((desk) => setAdvanceHeld(desk.held))
       .catch(() => undefined);
     void customerCreditDesk({ data: month })
-      .then((desk) => setLiveOpen(desk.open))
+      .then((desk) => {
+        setLiveOpen(desk.open);
+        setUnallocated((desk.unallocated ?? []).map((item) => ({ name: item.name, amount: item.amount, date: item.date, reason: item.reason })));
+      })
       .catch(() => setLiveOpen(null));
   }, [today]);
 
@@ -109,9 +120,9 @@ function DeskPage() {
           to="/collections"
           search={{ m: month }}
           label="Today"
-          value={mounted ? (todayCollection == null ? (today && isSunday(today) ? "Sunday" : "Not in") : inr(todayCollection)) : "—"}
-          hint={mounted ? (todayCollection == null ? (today && isSunday(today) ? "Holiday" : "No charges yet") : "Manually recorded") : "Collection"}
-          tone={mounted && todayCollection == null && !(today && isSunday(today)) ? "warn" : "ink"}
+          value={mounted ? (imported == null ? (today && isSunday(today) ? "Sunday" : "Not in") : inr(imported)) : "—"}
+          hint={mounted ? (imported == null ? (today && isSunday(today) ? "Holiday" : "No charges yet") : "From the counter") : "Collection"}
+          tone={mounted && imported == null && !(today && isSunday(today)) ? "warn" : "ink"}
         />
         <StatusLink
           to="/closing"
@@ -150,18 +161,9 @@ function DeskPage() {
           <div className="print-chart relative mt-3 h-52 w-full min-w-0 shrink-0 overflow-hidden">
             {mounted ? (
               <ChartFrame>
-                <ResponsiveContainer width="100%" height={208} minWidth={0}>
-                  <BarChart data={points} barCategoryGap={8}>
-                    <XAxis dataKey="label" tick={{ fill: chartColors.faint, fontSize: 12 }} axisLine={false} tickLine={false} />
-                    <YAxis hide />
-                    <Tooltip
-                      cursor={{ fill: chartColors.line }}
-                      formatter={(value) => [inr(Number(value)), "Collection"]}
-                      contentStyle={{ border: `1px solid ${chartColors.line}`, borderRadius: 8, background: chartColors.surface }}
-                    />
-                    <Bar dataKey="amount" fill={chartColors.accent} radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+                <Suspense fallback={null}>
+                  <DeskChart points={points} />
+                </Suspense>
               </ChartFrame>
             ) : null}
           </div>
@@ -207,8 +209,8 @@ function DeskPage() {
         <h2 className="font-display text-2xl">Needs attention</h2>
         {attention.length > 0 ? (
           <ul className="mt-2 divide-y divide-line">
-            {attention.map((item) => (
-              <li key={item.text}>
+            {attention.map((item, index) => (
+              <li key={`${item.text}-${index}`}>
                 <ReviewLink item={item} />
               </li>
             ))}
@@ -339,16 +341,16 @@ function morningReview(
 ): ReviewItem[] {
   const items: ReviewItem[] = [];
   const holidays = new Set(book.holidays);
-  const recordedDays = book.days
-    .filter((day) => day.amount > 0 && !/centre sheet|month total/i.test(day.note))
+  const counterDays = book.days
+    .filter((day) => day.amount > 0 && /entered on the counter/i.test(day.note))
     .map((day) => day.date)
     .sort();
-  const recordedStart = recordedDays[0] ?? today;
+  const counterStart = counterDays[0] ?? today;
   const missing: string[] = [];
   let cursor = addDays(today, -1);
   for (let step = 0; step < 12 && missing.length < 3; step += 1) {
-    if (cursor < recordedStart) break;
-    if (!isSunday(cursor) && !holidays.has(cursor) && dailyCollection(book.days, cursor) == null) missing.push(cursor);
+    if (cursor < counterStart) break;
+    if (!isSunday(cursor) && !holidays.has(cursor) && aewsCollection(book.days, cursor) == null) missing.push(cursor);
     cursor = addDays(cursor, -1);
   }
   if (missing.length > 0) {
@@ -363,7 +365,7 @@ function morningReview(
   const yesterday = addDays(today, -1);
   if (!isSunday(yesterday) && !holidays.has(yesterday)) {
     const close = book.cashCloses.find((row) => row.date === yesterday);
-    if (!close || (!countStarted(close) && !close.accepted)) {
+    if (!close || close.draft || (!countStarted(close) && !close.accepted)) {
       items.push({ tone: "warn", text: "Yesterday was not closed.", to: "/closing", search: { d: yesterday } });
     } else {
       const check = checkClose(close, book.cashCloses, book.days, book.holidays, book.payouts ?? []);

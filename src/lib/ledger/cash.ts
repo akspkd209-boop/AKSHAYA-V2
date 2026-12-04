@@ -1,6 +1,6 @@
-import { addDays, isSunday } from "./dates.ts";
-import { dayOn } from "./calc.ts";
-import type { CashClose, CollectionDay, NoteCounts } from "./types.ts";
+import { addDays, isSunday } from "@/lib/ledger/dates";
+import { dayOn } from "@/lib/ledger/calc";
+import type { CashClose, CollectionDay, NoteCounts } from "@/lib/ledger/types";
 
 export const NOTE_ROWS = [
   { key: "n10", face: 10 },
@@ -38,6 +38,131 @@ export function creditGivenInMonth(closes: CashClose[], month: string): { employ
     .sort((a, b) => b.amount - a.amount);
 }
 
+
+export type CreditOpen = {
+  date: string;
+  customer: string;
+  mobile: string;
+  staff: string;
+  opened: number;
+  paid: number;
+  balance: number;
+};
+
+export type CreditPay = {
+  id?: string;
+  name: string;
+  mobile: string;
+  amount: number;
+  date: string;
+  sourceDate: string;
+};
+
+export type CreditChoice = {
+  date: string;
+  customer: string;
+  mobile: string;
+  balance: number;
+};
+
+export type UnallocatedPay = {
+  id: string;
+  name: string;
+  mobile: string;
+  amount: number;
+  date: string;
+  sourceDate: string;
+  reason: string;
+  choices: CreditChoice[];
+};
+
+export function normCreditName(name: string): string {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+export function normMobile(mobile: string): string {
+  return mobile.replace(/\D/g, "");
+}
+
+export function creditRelation(
+  payName: string,
+  payMobile: string,
+  lineName: string,
+  lineMobile: string,
+): "same" | "different" | "ambiguous" {
+  const left = normCreditName(payName);
+  const right = normCreditName(lineName);
+  if (!left || !right || left !== right) return "different";
+  const a = normMobile(payMobile);
+  const b = normMobile(lineMobile);
+  if (a && b) return a === b ? "same" : "different";
+  if (!a && !b) return "same";
+  return "ambiguous";
+}
+
+function applyTo(lines: CreditOpen[], targets: CreditOpen[], left: number): number {
+  const ordered = [...targets].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  for (const line of ordered) {
+    if (left <= 0) break;
+    const take = Math.min(line.balance, left);
+    line.paid += take;
+    line.balance -= take;
+    left -= take;
+  }
+  return left;
+}
+
+function openChoices(lines: CreditOpen[], name: string, mobile: string): CreditChoice[] {
+  return lines
+    .filter((line) => line.balance > 0 && creditRelation(name, mobile, line.customer, line.mobile) !== "different")
+    .filter((line, _index, all) => all.filter((other) => other.date === line.date && normMobile(other.mobile) === normMobile(line.mobile)).length === 1)
+    .map((line) => ({ date: line.date, customer: line.customer, mobile: line.mobile, balance: line.balance }));
+}
+
+function holdReason(name: string, mobile: string, lines: CreditOpen[]): string {
+  const named = lines.filter((line) => line.balance > 0 && normCreditName(line.customer) === normCreditName(name));
+  if (named.length === 0) return "No open credit matches this name.";
+  const twins = named.filter((line, _index, all) => !normMobile(line.mobile) && all.filter((other) => other.date === line.date && !normMobile(other.mobile)).length > 1);
+  if (twins.length > 0) return "Two credits have the same name and date and no mobile. They cannot be told apart.";
+  if (normMobile(mobile) && named.some((line) => !normMobile(line.mobile))) return "Credit has no mobile. Confirm which credit this payment is for.";
+  if (named.length > 1) return "More than one credit has this name. Pick the credit.";
+  return "Confirm the credit before this payment is placed.";
+}
+
+export function matchCredits(
+  lines: CreditOpen[],
+  payments: CreditPay[],
+): { lines: CreditOpen[]; unallocated: UnallocatedPay[] } {
+  const open = lines.map((line) => ({ ...line }));
+  const unallocated: UnallocatedPay[] = [];
+  for (const payment of payments) {
+    let left = Math.round(payment.amount);
+    if (left <= 0) continue;
+    const still = () => open.filter((line) => line.balance > 0);
+    const possible = () => still().filter((line) => creditRelation(payment.name, payment.mobile, line.customer, line.mobile) !== "different");
+    const same = () => possible().filter((line) => creditRelation(payment.name, payment.mobile, line.customer, line.mobile) === "same");
+    if (payment.sourceDate) {
+      const dated = possible().filter((line) => line.date === payment.sourceDate);
+      if (dated.length === 1) left = applyTo(open, dated, left);
+      else if (dated.length > 1) {
+        unallocated.push({ ...payment, id: payment.id ?? "", amount: left, reason: holdReason(payment.name, payment.mobile, open), choices: [] });
+        continue;
+      }
+    }
+    if (left > 0 && same().length === 1 && possible().length === 1) left = applyTo(open, same(), left);
+    if (left > 0) {
+      unallocated.push({
+        ...payment,
+        id: payment.id ?? "",
+        amount: left,
+        reason: holdReason(payment.name, payment.mobile, open),
+        choices: openChoices(open, payment.name, payment.mobile),
+      });
+    }
+  }
+  return { lines: open, unallocated };
+}
+
 export type UnpaidCreditLine = {
   date: string;
   customer: string;
@@ -52,57 +177,35 @@ export function unpaidCreditReport(
   staffName: (employeeId: string) => string,
 ): { lines: UnpaidCreditLine[]; listed: number; book: number } {
   const ordered = [...closes].sort((a, b) => (a.date < b.date ? -1 : 1));
-  const open: UnpaidCreditLine[] = [];
+  const opened: CreditOpen[] = [];
+  const payments: CreditPay[] = [];
   for (const close of ordered) {
     for (const item of close.creditGiven ?? []) {
       if (!item.amount) continue;
-      open.push({
+      opened.push({
         date: close.date,
         customer: (item.customer ?? "").trim(),
+        mobile: "",
         staff: item.employeeId ? staffName(item.employeeId) : "",
-        given: item.amount,
+        opened: item.amount,
         paid: 0,
         balance: item.amount,
       });
     }
     for (const payment of close.creditPaid ?? []) {
-      let left = payment.amount || 0;
-      if (left <= 0) continue;
-      const started = left;
-      const key = payment.name.trim().toLowerCase().replace(/\s+/g, " ");
-      const named = key ? open.filter((line) => line.customer.trim().toLowerCase().replace(/\s+/g, " ") === key && line.balance > 0) : [];
-      const targets = [...named.filter((line) => line.date === close.date), ...named.filter((line) => line.date !== close.date)];
-      for (const line of targets) {
-        if (left <= 0) break;
-        const take = Math.min(line.balance, left);
-        line.paid += take;
-        line.balance -= take;
-        left -= take;
-      }
-      if (left !== started) continue;
-      const sameDay = open.filter((line) => line.date === close.date && line.balance === left);
-      if (sameDay.length === 1) {
-        sameDay[0].paid += left;
-        sameDay[0].balance = 0;
-      }
+      if (!payment.amount) continue;
+      payments.push({ name: payment.name ?? "", mobile: "", amount: payment.amount, date: close.date, sourceDate: "" });
     }
   }
+  const matched = matchCredits(opened, payments);
   const latest = ordered.at(-1);
   const book = latest?.credits ?? 0;
-  let lines = open.filter((line) => line.balance > 0);
+  let lines = matched.lines
+    .filter((line) => line.balance > 0)
+    .map((line) => ({ date: line.date, customer: line.customer, staff: line.staff, given: line.opened, paid: line.paid, balance: line.balance }));
   const listed = lines.reduce((sum, line) => sum + line.balance, 0);
   if (book > listed) {
-    lines = [
-      ...lines,
-      {
-        date: latest?.date ?? "",
-        customer: "",
-        staff: "",
-        given: book - listed,
-        paid: 0,
-        balance: book - listed,
-      },
-    ];
+    lines = [...lines, { date: latest?.date ?? "", customer: "", staff: "", given: book - listed, paid: 0, balance: book - listed }];
   }
   return { lines, listed, book };
 }
@@ -131,12 +234,12 @@ function closeBase(row: CashClose): number {
 export function previousClose(rows: CashClose[], date: string): CashClose | null {
   let best: CashClose | null = null;
   for (const row of rows) {
-    if (row.date < date && countStarted(row) && (!best || row.date > best.date)) best = row;
+    if (row.date < date && countStarted(row) && !row.draft && (!best || row.date > best.date)) best = row;
   }
   return best;
 }
 
-export function dailyCollection(days: CollectionDay[], date: string): number | null {
+export function aewsCollection(days: CollectionDay[], date: string): number | null {
   const day = dayOn(days, date);
   if (!day || day.amount <= 0) return null;
   if (/centre sheet|month total/i.test(day.note)) return null;
@@ -185,6 +288,8 @@ export type CloseCheck = {
   advanceServed: number;
   advanceIn: number;
   cashIn: number;
+  creditGiven: number;
+  creditPaid: number;
   profitTaken: number;
   paidOut: number;
   receipts: number;
@@ -229,7 +334,7 @@ export function checkClose(
   const last = previousClose(closes, row.date);
   const gap = closeGap(row, last);
   const idle = idleBook();
-  const empty = { last: null as number | null, lastDate: "", movement: null as number | null, collected: null as number | null, personalGpay: 0, departmentGpay: 0, bankDepartment: 0, paidOut: 0, receipts: 0, payments: 0, serviceEarned: 0, income: 0, cashBook: idle, centreBook: idle, personalBook: idle, walletBook: idle, ...gap, advanceChange: 0, advanceServed: 0, advanceIn: 0, cashIn: 0, missing: [] as string[], difference: null as number | null, unfixed: null as number | null };
+  const empty = { last: null as number | null, lastDate: "", movement: null as number | null, collected: null as number | null, personalGpay: 0, departmentGpay: 0, bankDepartment: 0, paidOut: 0, receipts: 0, payments: 0, serviceEarned: 0, income: 0, cashBook: idle, centreBook: idle, personalBook: idle, walletBook: idle, ...gap, advanceChange: 0, advanceServed: 0, advanceIn: 0, cashIn: 0, creditGiven: 0, creditPaid: 0, missing: [] as string[], difference: null as number | null, unfixed: null as number | null };
   if (!last) return empty;
   const span = spanDates(last.date, row.date);
   const counterDay = (date: string) => {
@@ -245,23 +350,19 @@ export function checkClose(
   const base = { personalGpay, departmentGpay, bankDepartment, paidOut, ...gap };
   const opening = closeBase(last);
   const movement = closeBase(row) - opening;
-  if (!countStarted(row) && !row.accepted) {
-    return { ...empty, last: opening, lastDate: last.date, collected: missing.length > 0 ? null : known, ...base, missing };
-  }
-  if (missing.length > 0) {
-    return { ...empty, last: opening, lastDate: last.date, movement, ...base, missing };
-  }
-  // Credit given, a repayment, an advance received, and a service from that advance
-  // belong only to their own date. They are not added again on later days.
+  // These belong to their own date. Show them before the balances are typed, and use the same figures in the sum.
   const creditGiven = movementInSpan(closes, row, last.date, creditGivenTotal);
   const creditPaid = movementInSpan(closes, row, last.date, creditPaidTotal);
   const advanceIn = movementInSpan(closes, row, last.date, (item) => Math.max(0, item.advanceIn ?? 0));
   const advanceServed = movementInSpan(closes, row, last.date, (item) => item.advanceServed ?? 0);
   const transfer = row.profitTaken ?? 0;
   const cashIn = Math.max(0, Math.round(row.cashIn ?? 0));
-  // A Personal GPay payment lands entirely in the personal account. None of it is expected
-  // in the centre cash, wallets, or bank. The service-charge part is inside the counter
-  // total, so it comes out with the department part that has already left the centre bank.
+  if (!countStarted(row) && !row.accepted) {
+    return { ...empty, last: opening, lastDate: last.date, collected: missing.length > 0 ? null : known, ...base, advanceIn, advanceServed, cashIn, creditGiven, creditPaid, missing };
+  }
+  if (missing.length > 0) {
+    return { ...empty, last: opening, lastDate: last.date, movement, ...base, advanceIn, advanceServed, cashIn, creditGiven, creditPaid, missing };
+  }
   const personalWhole = personalGpay + departmentGpay;
   const centreService = Math.max(0, known - personalGpay);
   const departmentOut = departmentGpay + bankDepartment;
@@ -287,6 +388,8 @@ export function checkClose(
     advanceIn,
     advanceServed,
     cashIn,
+    creditGiven,
+    creditPaid,
     missing: [],
     difference,
     unfixed: unfixedAmount(difference, row.fixed),
@@ -319,6 +422,7 @@ export function accountLines(
   return [...closes]
     .sort((a, b) => (a.date < b.date ? -1 : 1))
     .flatMap((row) => {
+      if (row.draft) return [];
       const check = checkClose(row, closes, days, holidays, payouts);
       if (check.difference == null || check.unfixed == null || check.difference === 0) return [];
       return [{ date: row.date, difference: check.difference, unfixed: check.unfixed }];
